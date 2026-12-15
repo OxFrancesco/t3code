@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A private Unix socket for this user's agents, never a public listener.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -30,13 +31,12 @@ export class AcpMcpRelay extends Context.Service<
   { readonly stdioBridge: Option.Option<McpStdioBridgeCommand> }
 >()("t3/mcp/AcpMcpRelay") {}
 
-// The first line carries what `acp-mcp-bridge` reads from its environment. Closing stdin
-// half-closes the socket so answers in flight still arrive, as they would from the bridge.
+// The first line carries what `acp-mcp-bridge` reads from its environment. The pipe exits when
+// either side closes, so the server can tell an agent that went away and abandon its calls.
 const RELAY_SCRIPT = [
   String.raw`use strict;`,
   String.raw`use IO::Select;`,
   String.raw`use IO::Socket::UNIX;`,
-  String.raw`use Socket qw(SHUT_WR);`,
   String.raw`my $t3 = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "T3 Code MCP relay unavailable: $!\n";`,
   String.raw`binmode($_) for \*STDIN, \*STDOUT, $t3;`,
   String.raw`sub put { my ($to, $data) = @_; while (length $data) { my $n = syswrite($to, $data); exit 1 unless $n; substr($data, 0, $n, ""); } }`,
@@ -45,24 +45,26 @@ const RELAY_SCRIPT = [
   String.raw`while (my @ready = $select->can_read) {`,
   String.raw`for my $from (@ready) {`,
   String.raw`my $n = sysread($from, my $data, 65536);`,
-  String.raw`if ($from == $t3) { exit 0 unless $n; put(\*STDOUT, $data); }`,
-  String.raw`elsif ($n) { put($t3, $data); }`,
-  String.raw`else { $select->remove(\*STDIN); shutdown($t3, SHUT_WR); }`,
+  String.raw`exit 0 unless $n;`,
+  String.raw`put($from == $t3 ? \*STDOUT : $t3, $data);`,
   String.raw`}`,
   String.raw`}`,
 ].join(" ");
 
 class AcpMcpRelayStartError extends Schema.TaggedError<AcpMcpRelayStartError>()(
   "AcpMcpRelayStartError",
-  { cause: Schema.Defect() },
+  {
+    stage: Schema.Literals(["directory", "socket-path", "listen", "probe"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {
   override get message() {
     return "Could not start the private MCP relay socket.";
   }
 }
 
-const io = <A>(f: () => Promise<A>) =>
-  Effect.tryPromise({ try: f, catch: (cause) => new AcpMcpRelayStartError({ cause }) });
+const io = <A>(stage: AcpMcpRelayStartError["stage"], f: () => Promise<A>) =>
+  Effect.tryPromise({ try: f, catch: (cause) => new AcpMcpRelayStartError({ stage, cause }) });
 
 const MAX_HEADER_BYTES = 16 * 1024;
 // Stay below macOS's 104-byte and Linux's 108-byte sockaddr_un limits, including NUL.
@@ -111,7 +113,11 @@ const serveConnection = Effect.fn("AcpMcpRelay.serveConnection")(function* (
   if (connection === undefined) return;
   const [requested = "", authorization = "", exposure] = connection.header.split("\t");
   const endpoint = relayEndpoint(baseEndpoint, requested);
-  if (endpoint === undefined || authorization.length === 0) return;
+  if (endpoint === undefined || authorization.length === 0) {
+    return yield* Effect.logWarning("Refused an MCP relay connection.", {
+      reason: endpoint === undefined ? "endpoint" : "authorization",
+    });
+  }
   const toolExposure = parseMcpToolExposureMode(exposure);
   yield* runAcpMcpStdioBridge({
     endpoint,
@@ -123,7 +129,7 @@ const serveConnection = Effect.fn("AcpMcpRelay.serveConnection")(function* (
 });
 
 const acquireSocketDirectory = Effect.acquireRelease(
-  io(async () => {
+  io("directory", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-mcp-"));
     await NodeFSP.chmod(directory, 0o700);
     return directory;
@@ -132,23 +138,39 @@ const acquireSocketDirectory = Effect.acquireRelease(
     Effect.promise(() => NodeFSP.rm(directory, { recursive: true, force: true }).catch(() => {})),
 );
 
-const startRelay = Effect.fn("AcpMcpRelay.start")(function* (perl: string) {
-  const baseEndpoint = httpMcpEndpoint((yield* HttpServer.HttpServer).address);
+/** Compiling the script also loads its modules, so a Perl that cannot run it is never offered. */
+const probePerl = (perl: string) =>
+  io(
+    "probe",
+    () =>
+      new Promise<void>((resolve, reject) => {
+        NodeChildProcess.execFile(perl, ["-c", "-e", RELAY_SCRIPT], { timeout: 10_000 }, (error) =>
+          error === null ? resolve() : reject(error),
+        );
+      }),
+  );
+
+/** Listens for relay pipes to `baseEndpoint` and returns the command agents run to reach it. */
+export const startRelay = Effect.fn("AcpMcpRelay.start")(function* (
+  perl: string,
+  baseEndpoint: string,
+) {
+  yield* probePerl(perl);
+  const base = new URL(baseEndpoint).href;
   const socketPath = NodePath.join(yield* acquireSocketDirectory, "s");
   if (Buffer.byteLength(socketPath) > UNIX_SOCKET_PATH_BYTES) {
-    return yield* new AcpMcpRelayStartError({ cause: "Socket path too long" });
+    return yield* new AcpMcpRelayStartError({ stage: "socket-path" });
   }
   const connections = yield* FiberSet.make<void>();
   const run = yield* FiberSet.runtime(connections)();
   const sockets = new Set<NodeNet.Socket>();
-  // Half-open: the agent closing its stdin must not drop answers still on their way.
-  const server = NodeNet.createServer({ allowHalfOpen: true }, (socket) => {
+  const server = NodeNet.createServer((socket) => {
     socket.on("error", () => {});
     sockets.add(socket);
     const fiber = run(
-      serveConnection(socket, baseEndpoint).pipe(
-        Effect.ignoreCause,
-        Effect.ensuring(Effect.sync(() => socket.end())),
+      serveConnection(socket, base).pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.ensuring(Effect.sync(() => socket.destroy())),
       ),
     );
     // A relay that died with its agent abandons the calls it started.
@@ -168,10 +190,12 @@ const startRelay = Effect.fn("AcpMcpRelay.start")(function* (perl: string) {
     ),
   );
   yield* Effect.callback<void, AcpMcpRelayStartError>((resume) => {
-    server.once("error", (cause) => resume(Effect.fail(new AcpMcpRelayStartError({ cause }))));
+    server.once("error", (cause) =>
+      resume(Effect.fail(new AcpMcpRelayStartError({ stage: "listen", cause }))),
+    );
     server.listen(socketPath, () => resume(Effect.void));
   });
-  yield* io(() => NodeFSP.chmod(socketPath, 0o600));
+  yield* io("listen", () => NodeFSP.chmod(socketPath, 0o600));
   return { command: perl, args: ["-e", RELAY_SCRIPT, socketPath] } satisfies McpStdioBridgeCommand;
 });
 
@@ -183,7 +207,8 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => []),
   );
   if (perl === undefined) return AcpMcpRelay.of({ stdioBridge: Option.none() });
-  const stdioBridge = yield* startRelay(NodePath.resolve(perl)).pipe(
+  const baseEndpoint = httpMcpEndpoint((yield* HttpServer.HttpServer).address);
+  const stdioBridge = yield* startRelay(NodePath.resolve(perl), baseEndpoint).pipe(
     Effect.tapError((error) =>
       Effect.logWarning("ACP agents will run T3 as their MCP bridge.", error),
     ),
