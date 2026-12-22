@@ -56,6 +56,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { LinearTasksButton } from "~/linearTasks/LinearTasksPanel";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -462,6 +463,13 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      <LinearTasksButton
+        t3Project={
+          activeProject && !activeProject.isScratch
+            ? { id: activeProject.id, title: activeProjectName ?? activeProject.title }
+            : null
+        }
+      />
     </div>
   );
 });
