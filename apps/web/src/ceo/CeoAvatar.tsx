@@ -32,6 +32,7 @@ export function CeoAvatar(props: {
     if (container === null) return;
     let head: AvatarHead | null = null;
     let cancelled = false;
+    let idle = 0;
     const stop = () => {
       head?.dispose();
       head = null;
@@ -39,6 +40,13 @@ export function CeoAvatar(props: {
       setLive(false);
     };
     void Promise.all([import("three"), import("./avatarHead")])
+      // Building the head takes a third of a second, so the page is drawn first.
+      .then(
+        (modules) =>
+          new Promise<typeof modules>((resolve) => {
+            idle = requestIdleCallback(() => resolve(modules), { timeout: 1500 });
+          }),
+      )
       .then(([THREE, { createAvatarHead }]) => {
         if (cancelled) return;
         head = createAvatarHead(container, {
@@ -56,6 +64,7 @@ export function CeoAvatar(props: {
       .catch(() => undefined);
     return () => {
       cancelled = true;
+      cancelIdleCallback(idle);
       stop();
     };
   }, [interactive]);
@@ -70,13 +79,11 @@ export function CeoAvatar(props: {
       ref={containerRef}
       data-ceo-avatar={live ? "3d" : "flat"}
       className={cn(
-        "relative block shrink-0 [&>canvas]:rounded-full [&>canvas]:focus-visible:ring-2 [&>canvas]:focus-visible:ring-ring [&>canvas]:focus-visible:ring-inset",
+        "relative block shrink-0 rounded-full has-[canvas:focus-visible]:ring-2 has-[canvas:focus-visible]:ring-ring has-[canvas:focus-visible]:ring-inset",
         props.className,
       )}
     >
-      {live ? null : (
-        <img src={flatAvatar} alt="" className="absolute inset-0 size-full rounded-full" />
-      )}
+      {live ? null : <img src={flatAvatar} alt="" className="absolute inset-0 size-full" />}
     </span>
   );
 }

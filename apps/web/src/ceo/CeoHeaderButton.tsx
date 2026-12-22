@@ -1,6 +1,5 @@
 import { useGT } from "gt-react";
 
-import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { CeoIcon } from "./CeoAvatar";
 import { setCeoPageOpen, useCeoView } from "./ceoThread";
@@ -13,11 +12,11 @@ export function CeoHeaderButton() {
   return (
     <SharedTooltipTrigger
       render={
-        <Button
-          variant="ghost-muted"
-          size="icon-sm"
+        // A face, not a T3 button: those are square and fill with the theme's selection color.
+        <button
+          type="button"
           aria-label={label}
-          className="me-1.5 shrink-0 [-webkit-app-region:no-drag]"
+          className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-[background-color,scale] duration-150 [-webkit-app-region:no-drag] hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset motion-safe:active:scale-95"
           onClick={() => setCeoPageOpen(!pageOpen)}
         />
       }

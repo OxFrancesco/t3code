@@ -13,6 +13,7 @@ import { create } from "zustand";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useDelegatedUnderParent, useQuietThreadShells } from "~/state/entities";
 import type { CeoMood } from "./avatarHead";
+import { mergeDesk, useDeskList, type DeskEntry } from "./deskList";
 
 const CEO_THREAD_ID =
   "thread:project:5c2e2bde-178f-4ee5-81b9-cd3fead96bda:05e2c20f-f25f-4f69-b9dd-3e7a1090d363";
@@ -59,11 +60,14 @@ export interface CeoTeam {
   readonly id: string;
   /** Null for threads outside any group. */
   readonly name: string | null;
+  readonly icon: NonNullable<EnvironmentThreadShell["group"]>["icon"];
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 }
 
 export interface CeoBrief {
-  readonly desk: ReadonlyArray<EnvironmentThreadShell>;
+  readonly desk: ReadonlyArray<DeskEntry>;
+  /** Whether an empty desk means nothing waits, rather than that nothing is known to wait. */
+  readonly deskCertain: boolean;
   readonly teams: ReadonlyArray<CeoTeam>;
   readonly workingCount: number;
   readonly mood: CeoMood;
@@ -77,12 +81,14 @@ function openThreads(partition: ThreadListPartition<EnvironmentThreadShell>) {
 export function useCeoBrief(): CeoBrief {
   const threads = useQuietThreadShells();
   const delegatedUnderParent = useDelegatedUnderParent();
-  const nowMinute = useNowMinute();
-  const open = openThreads(
-    partitionThreadList({ threads, delegatedUnderParent, now: `${nowMinute}:00.000Z` }),
-  );
-  const desk: EnvironmentThreadShell[] = [];
-  const teams = new Map<string, { name: string | null; threads: EnvironmentThreadShell[] }>();
+  const now = `${useNowMinute()}:00.000Z`;
+  const deskList = useDeskList(threads.find((thread) => isCeoThread(thread.id)) ?? null);
+  const open = openThreads(partitionThreadList({ threads, delegatedUnderParent, now }));
+  const waiting: EnvironmentThreadShell[] = [];
+  const teams = new Map<
+    string,
+    { name: string | null; icon: CeoTeam["icon"]; threads: EnvironmentThreadShell[] }
+  >();
   let workingCount = 0;
   let ceoWorking = false;
   for (const thread of open) {
@@ -91,15 +97,22 @@ export function useCeoBrief(): CeoBrief {
       ceoWorking = AT_WORK.has(status);
       continue;
     }
-    if (WAITS_ON_HIM.has(status)) desk.push(thread);
+    if (WAITS_ON_HIM.has(status)) waiting.push(thread);
     if (AT_WORK.has(status)) workingCount += 1;
     const key = thread.group?.id ?? "";
-    const team = teams.get(key) ?? { name: thread.group?.name ?? null, threads: [] };
+    const team = teams.get(key) ?? {
+      name: thread.group?.name ?? null,
+      icon: undefined,
+      threads: [],
+    };
+    team.icon ??= thread.group?.icon;
     team.threads.push(thread);
     teams.set(key, team);
   }
+  const { entries: desk, certain } = mergeDesk({ list: deskList, waiting, threads, now });
   return {
     desk,
+    deskCertain: certain,
     teams: [...teams.entries()]
       .map(([id, team]) => ({ id, ...team }))
       .sort((a, b) => Number(a.name === null) - Number(b.name === null)),
