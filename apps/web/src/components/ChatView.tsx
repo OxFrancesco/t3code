@@ -173,6 +173,8 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
+  lazy,
+  Suspense,
   use,
   useEffect,
   useLayoutEffect,
@@ -384,6 +386,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
+import { isCeoThread, useCeoView } from "~/ceo/ceoThread";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
@@ -492,6 +495,7 @@ import {
   makeThreadErrorSetter,
 } from "./ChatView.logic";
 
+const CeoPage = lazy(() => import("~/ceo/CeoPage"));
 const EMPTY_PROVIDERS: ServerProvider[] = [];
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
@@ -959,6 +963,7 @@ export default function ChatView(props: ChatViewProps) {
   const legendListRef = useRef<LegendListRef | null>(null);
   const conversationArea = workspaceAreaProps("conversation", 1, gt`Conversation`);
   const [composerOverlayElement, setComposerOverlayElement] = useState<HTMLDivElement | null>(null);
+  const ceoPageWanted = useCeoView((state) => state.pageOpen);
   const [composerTimelineInset, setComposerTimelineInset] = useState(0);
   const composerTimelineInsetRef = useRef(0);
   const [composerReservedHeight, setComposerReservedHeight] = useState(0);
@@ -4125,6 +4130,8 @@ export default function ChatView(props: ChatViewProps) {
     worktreePath: detailsWorktreePath,
   } = activeThread;
   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
+  const ceoPageOpen =
+    ceoPageWanted && isCeoThread(threadId) && isServerThread && !embedded && !isThreadFindActive;
 
   const content = (
     <div
@@ -4249,7 +4256,10 @@ export default function ChatView(props: ChatViewProps) {
                 if (!event.isPrimary || event.button !== 0) return;
                 lockSelectionDuringTimelineDrag(composerOverlayElement, view);
               }}
-              className="relative flex min-h-0 flex-1 flex-col bg-background"
+              className={cn(
+                "relative flex min-h-0 flex-1 flex-col bg-background",
+                ceoPageOpen && "[&>:not([data-ceo-page])]:invisible",
+              )}
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
@@ -4370,8 +4380,17 @@ export default function ChatView(props: ChatViewProps) {
                     : { historyControls: threadHistoryControls })}
                 />
               </WorkspaceMutationIdContext>
+              {ceoPageOpen && activeThreadRef !== null ? (
+                <Suspense fallback={null}>
+                  <CeoPage
+                    threadRef={activeThreadRef}
+                    bottomInset={composerReservedHeight}
+                    onFocusComposer={focusComposerStable}
+                  />
+                </Suspense>
+              ) : null}
 
-              {showScrollToBottom && !isThreadFindActive && (
+              {showScrollToBottom && !isThreadFindActive && !ceoPageOpen && (
                 <ScrollToEndButton
                   bottom={scrollToEndClearance + 4}
                   summary={scrollToEndSummary}

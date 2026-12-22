@@ -146,6 +146,8 @@ import {
 } from "../Sidebar.snooze";
 import { useQuietThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { CeoIcon } from "~/ceo/CeoAvatar";
+import { isCeoThread } from "~/ceo/ceoThread";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -1558,7 +1560,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
   // Components are created here rather than in itemNode, where the compiler cannot cache them:
   // a fresh element would re-render each one whenever the row does.
-  const projectFavicon = props.project ? (
+  const projectFavicon = isCeoThread(props.thread.id) ? (
+    <CeoIcon className="size-5" />
+  ) : props.project ? (
     <ProjectFavicon
       project={props.project}
       fallbackProjects={projectIconFallbacks}
@@ -1989,7 +1993,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     DIMMED_PROJECT_ICON_CLASS_NAME,
                 )}
               >
-                {props.project ? (
+                {isCeoThread(props.thread.id) ? (
+                  <CeoIcon className="size-5" />
+                ) : props.project ? (
                   <ProjectFavicon
                     project={props.project}
                     fallbackProjects={projectIconFallbacks}
